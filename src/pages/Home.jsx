@@ -149,6 +149,13 @@ const Home = ({ onLogout }) => {
             ` | SD=${sample ? sample.SD.toFixed(3) : 'null'} | ${next.cls}`
         );
       }
+
+      // 背景层是「挂载后隔两帧」才开始淡入的（见 BackgroundFade），
+      // 字色也等同样的两帧再切，两者才在同一帧起跑，900ms 的交叉过渡全程对齐
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))
+      );
+      if (cancelled) return;
       setWallpaperInfo(next);
     };
 

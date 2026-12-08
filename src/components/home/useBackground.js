@@ -37,23 +37,63 @@ const fetchBackground = async ({ force = false } = {}) => {
   return memoryItem;
 };
 
+/** 单张图最多等这么久；超时就照常切换（背景层会接着加载），避免弱网下换壁纸一直没反应 */
+const PRELOAD_TIMEOUT = 8000;
+
+/**
+ * 等图片真正可绘制（下载 + 解码）再放行。
+ * 字色是跟着 url 一起切的：url 一变，时间区立刻按新壁纸重算黑字/白字，
+ * 而图片要下载完才会淡入。所以在这里把 url 的切换时机推迟到图片就绪，
+ * 字色与画面才会同时开始过渡。
+ * 返回 'ok'（可绘制）/ 'timeout'（等太久了，交给背景层接着加载）/ 'error'（地址坏了）。
+ */
+const waitForImage = (url) =>
+  new Promise((resolve) => {
+    if (!url) {
+      resolve('error');
+      return;
+    }
+    const img = new Image();
+    let settled = false;
+    const finish = (status) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(status);
+    };
+    const timer = setTimeout(() => finish('timeout'), PRELOAD_TIMEOUT);
+    img.decoding = 'async';
+    img.onload = () => {
+      // onload 只保证字节到位，decode() 保证解码完成，淡入第一帧不会卡顿
+      const decoded = img.decode ? img.decode() : null;
+      if (decoded && typeof decoded.then === 'function') decoded.then(() => finish('ok'), () => finish('ok'));
+      else finish('ok');
+    };
+    img.onerror = () => finish('error');
+    img.src = url;
+    if (img.complete && img.naturalWidth) finish('ok');
+  });
+
 /**
  * 背景图：固定背景优先；否则每次打开从接口取一张随机图（二次元接口会 302 到具体图片）。
  * 返回值带 tone（dark / light / auto），用于在深色壁纸上把时钟文字切成浅色；
- * 另附 refresh（换一张）与 refreshing（正在取图），供右上角刷新按钮使用。
+ * 另附 refresh（换一张）与 refreshing（正在取图 + 等图片就绪），供右上角刷新按钮使用。
  */
 export const useBackgroundUrl = (fixedUrl, fixedTone = 'light') => {
   const [item, setItem] = useState(() => (fixedUrl ? null : memoryItem));
   const [refreshing, setRefreshing] = useState(false);
   const currentUrl = useRef(fixedUrl || memoryItem?.url || '');
   currentUrl.current = fixedUrl || item?.url || '';
+  const busy = useRef(false);
 
   useEffect(() => {
     if (fixedUrl || memoryItem) return undefined;
     let cancelled = false;
     fetchBackground()
-      .then((next) => {
-        if (!cancelled && next) setItem(next);
+      .then(async (next) => {
+        if (!next || cancelled) return;
+        await waitForImage(next.url);
+        if (!cancelled) setItem(next);
       })
       .catch(() => {
         /* 使用渐变兜底 */
@@ -64,8 +104,12 @@ export const useBackgroundUrl = (fixedUrl, fixedTone = 'light') => {
   }, [fixedUrl]);
 
   const refresh = useCallback(async () => {
-    if (fixedUrl) return;
+    // 右键菜单里的「换一张壁纸」没有冷却环，这里挡住并发：上一次还没换完就忽略
+    if (fixedUrl || busy.current) return;
+    busy.current = true;
     setRefreshing(true);
+    const previous = memoryItem;
+    const hasCurrent = Boolean(currentUrl.current);
     try {
       // 随机接口可能给出与当前相同的一张，最多重试 3 次避免「点了没反应」
       let next = null;
@@ -73,10 +117,20 @@ export const useBackgroundUrl = (fixedUrl, fixedTone = 'light') => {
         next = await fetchBackground({ force: true });
         if (next && next.url !== currentUrl.current) break;
       }
-      if (next) setItem(next);
+      if (!next) return;
+
+      // 图没就绪之前 url 不变：旧壁纸继续显示，时间区字色也保持不变
+      const status = await waitForImage(next.url);
+      if (status === 'error' && hasCurrent) {
+        memoryItem = previous; // 新图地址是坏的：保留当前壁纸，别让登录页/下次打开记住它
+        return;
+      }
+      // 'ok' 正常切换；'timeout' 也照常切换，背景层会接着把它加载完再淡入
+      setItem(next);
     } catch {
       /* 保持当前背景 */
     } finally {
+      busy.current = false;
       setRefreshing(false);
     }
   }, [fixedUrl]);
