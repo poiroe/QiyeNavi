@@ -3,8 +3,10 @@ import { api } from '@/lib/api';
 
 /**
  * 图标获取与缓存
- * 顺序：icon.bqb.cool → favicon.im → icon.horse（国内可达的排前面，去掉国内连不上的 Google s2）
- * 判定：加载失败、尺寸 < 96px（含各家默认占位图）则换下一个来源；全部失败用首字。
+ * 顺序：icon.bqb.cool → favicon.im → icon.horse → Worker 代取的 Google s2（最后兜底）。
+ *      国内浏览器直连 Google 不通，最后一级改走同源 /api/favicon，由 Worker 在境外代取。
+ * 判定：加载失败、尺寸 < 96px（含各家默认占位图、Google 的 16px 地球）则换下一个来源；
+ *      全部失败用首字。
  * 缓存：localStorage（先读）+ KV（批量读写），解析结果统一缓存 180 天（半年）。
  *      解析过就不会再逐张探测；站点换了图标时，用「按网址重新解析」手动刷新。
  */
@@ -16,9 +18,15 @@ const TEXT_TTL = ICON_TTL;
 const MIN_SIZE = 96;
 
 const SOURCES = [
-  (domain) => `https://icon.bqb.cool/?url=${encodeURIComponent(domain)}`,
-  (domain) => `https://favicon.im/${domain}?larger=true`,
-  (domain) => `https://icon.horse/icon/${domain}`,
+  { url: (domain) => `https://icon.bqb.cool/?url=${encodeURIComponent(domain)}` },
+  { url: (domain) => `https://favicon.im/${domain}?larger=true` },
+  { url: (domain) => `https://icon.horse/icon/${domain}` },
+  {
+    // 同源路径，写进 localStorage / KV 后换设备依然有效；Google 的回源在 Worker 侧完成
+    url: (domain) => `/api/favicon?domain=${encodeURIComponent(domain)}`,
+    timeout: 7000, // Worker 回源 Google 最长 5 秒，给链路留一点余量
+    ownSite: true,
+  },
 ];
 
 const memory = new Map();
@@ -88,10 +96,11 @@ export const subscribeIcons = (listener) => {
   return () => listeners.delete(listener);
 };
 
-const loadImage = (url) =>
+const loadImage = (url, { timeout = 2500, ownSite = false } = {}) =>
   new Promise((resolve) => {
     const image = new Image();
-    image.referrerPolicy = 'no-referrer';
+    // 外站图标不带 Referer，避免对方防盗链；同源代理要带上，老浏览器靠它过同源校验
+    if (!ownSite) image.referrerPolicy = 'no-referrer';
     let settled = false;
     const finish = (ok) => {
       if (settled) return;
@@ -101,7 +110,7 @@ const loadImage = (url) =>
       image.onerror = null;
       resolve(ok);
     };
-    const timer = setTimeout(() => finish(false), 2500);
+    const timer = setTimeout(() => finish(false), timeout);
     image.onload = () => finish(image.naturalWidth >= MIN_SIZE && image.naturalHeight >= MIN_SIZE);
     image.onerror = () => finish(false);
     image.src = url;
@@ -149,8 +158,8 @@ const resolveDomain = async (domain, name) => {
 
   try {
     for (const source of SOURCES) {
-      const url = source(domain);
-      const ok = await loadImage(url);
+      const url = source.url(domain);
+      const ok = await loadImage(url, { timeout: source.timeout, ownSite: source.ownSite });
       if (ok) {
         const entry = { type: 'url', value: url, exp: Date.now() + URL_TTL };
         writeLocal(domain, entry);

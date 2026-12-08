@@ -23,6 +23,7 @@ import {
   recordLoginFailure,
   timingSafeEqual,
 } from './util.js';
+import { handleFavicon } from './favicon.js';
 import { handleBackground, handleWeather } from './weather.js';
 import { handleSiteMeta } from './siteMeta.js';
 
@@ -104,6 +105,9 @@ const registerLimit = createRateLimiter({ limit: 10, window: 10 * 60 });
 const adminLoginLimit = createRateLimiter({ limit: 5, window: 15 * 60 });
 const loginLimit = createRateLimiter({ limit: 20, window: 60 });
 const backgroundLimit = createRateLimiter({ limit: 30, window: 60 });
+// 图标代理每次未命中缓存都会回源 Google，比普通只读接口贵；命中 Cache 的请求也计入，
+// 免得有人拿不同域名反复穿透。首页批量解析一般走不到这一级。
+const faviconLimit = createRateLimiter({ limit: 60, window: 60 });
 const inviteLimit = createRateLimiter({ limit: 10, window: 60 });
 const readStateLimit = createRateLimiter({ limit: 60, window: 60 });
 const stateLimit = createRateLimiter({ limit: 30, window: 60 });
@@ -425,6 +429,14 @@ const api = async (request, env) => {
     // 壁纸兜底路径会向外部图站发请求，限制得比普通只读接口更严
     if (!backgroundLimit(ip).allowed) return bad(TOO_FREQUENT, 429, 'rate_limited');
     return handleBackground(env, request);
+  }
+
+  if (path === '/api/favicon') {
+    if (method !== 'GET') return bad('方法不支持', 405);
+    // 同源图片代理：别让人拿我们的 Worker 当 Google 图标中转站 / 免费图床
+    if (!isOwnSiteRequest(request)) return bad('仅限本站页面使用', 403, 'forbidden');
+    if (!faviconLimit(ip).allowed) return bad(TOO_FREQUENT, 429, 'rate_limited');
+    return handleFavicon(request);
   }
 
   if (path === '/api/admin/login' && method === 'POST') return handleAdminLogin(request, env);

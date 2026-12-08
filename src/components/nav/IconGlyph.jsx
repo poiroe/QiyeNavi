@@ -53,7 +53,7 @@ const IconGlyph = ({ app, size = 52, radius, className = '', style }) => {
           src={icon.value}
           alt=""
           draggable="false"
-          referrerPolicy="no-referrer"
+          referrerPolicy={icon.value.startsWith('/') ? undefined : 'no-referrer'}
           onError={() => setFailed(true)}
           style={{
             maxWidth: '100%',
