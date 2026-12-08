@@ -33,7 +33,7 @@ migrations_dir = "migrations"
 # 作者生产环境。其他人部署时用默认环境即可，不需要改这里。
 [env.production]
 name = "qiyenavi"
-workers_dev = true
+workers_dev = false
 routes = [
   { pattern = "nav.0862233.xyz/*", zone_name = "0862233.xyz" },
 ]
