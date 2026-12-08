@@ -1,0 +1,30 @@
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/icons/*
+  Cache-Control: public, max-age=604800
+
+/svgs/*
+  Cache-Control: public, max-age=604800
+
+# 亮度清单会随壁纸库更新，只给 1 小时
+/wallpapers/index.json
+  Cache-Control: public, max-age=3600
+
+# 壁纸本体（webp/jpg/png/avif）文件名固定、内容不变，给 30 天强缓存；
+# 换壁纸是换文件名，不会出现「改了图看不到」的问题
+/wallpapers/*.webp
+  Cache-Control: public, max-age=2592000
+/wallpapers/*.jpg
+  Cache-Control: public, max-age=2592000
+/wallpapers/*.png
+  Cache-Control: public, max-age=2592000
+/wallpapers/*.avif
+  Cache-Control: public, max-age=2592000
+
+/manifest.json
+  Cache-Control: public, max-age=86400
+
+# 产物文件名固定（assets/popup.js|css），不能强缓存，否则发版后拿到旧代码
+/assets/*
+  Cache-Control: public, max-age=0, must-revalidate

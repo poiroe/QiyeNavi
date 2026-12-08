@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>栖页 QiyeNavi 管理</title>
+    <style>
+      :root {
+        --glass-bg: rgba(255, 255, 255, 0.22);
+        --glass-panel: rgba(255, 255, 255, 0.32);
+        --glass-group: rgba(255, 255, 255, 0.18);
+        --glass-border: rgba(255, 255, 255, 0.35);
+        --glass-divider: rgba(255, 255, 255, 0.25);
+        --text-main: #1a2533;
+        --text-sub: rgba(26, 37, 51, 0.6);
+        --radius-panel: 20px;
+        --radius-group: 14px;
+        --radius-input: 10px;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        color: var(--text-main);
+        background: #dfe4ea url("https://picsum.photos/seed/navinocode-admin/1920/1080") center/cover no-repeat fixed;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .panel {
+        width: 100%;
+        max-width: 720px;
+        max-height: calc(100vh - 48px);
+        display: flex;
+        flex-direction: column;
+        background: var(--glass-panel);
+        border: 1px solid var(--glass-border);
+        border-radius: var(--radius-panel);
+        backdrop-filter: blur(24px) saturate(1.4);
+        -webkit-backdrop-filter: blur(24px) saturate(1.4);
+        box-shadow: 0 18px 50px rgba(15, 30, 50, 0.18);
+        overflow: hidden;
+      }
+      @supports not (backdrop-filter: blur(1px)) {
+        .panel, .group, input, button { background: rgba(255, 255, 255, 0.85); }
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 20px 24px;
+        border-bottom: 1px solid var(--glass-divider);
+      }
+      h1 { font-size: 17px; font-weight: 600; margin: 0; }
+      main { padding: 20px 24px 28px; overflow-y: auto; scrollbar-width: none; }
+      main::-webkit-scrollbar { display: none; }
+      .group {
+        background: var(--glass-group);
+        border: 1px solid var(--glass-divider);
+        border-radius: var(--radius-group);
+        padding: 12px;
+        margin-bottom: 16px;
+      }
+      .group h2 {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--text-sub);
+        margin: 2px 4px 10px;
+      }
+      input {
+        width: 100%;
+        height: 38px;
+        border-radius: var(--radius-input);
+        border: 1px solid var(--glass-border);
+        background: rgba(255, 255, 255, 0.25);
+        padding: 0 12px;
+        font-size: 14px;
+        color: var(--text-main);
+        outline: none;
+        transition: border-color 150ms, box-shadow 150ms;
+      }
+      input::placeholder { color: var(--text-sub); }
+      input:focus {
+        border-color: rgba(255, 255, 255, 0.9);
+        box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.28);
+      }
+      button {
+        height: 38px;
+        padding: 0 16px;
+        border-radius: var(--radius-input);
+        border: 1px solid rgba(255, 255, 255, 0.4);
+        background: rgba(26, 37, 51, 0.78);
+        color: #fff;
+        font-size: 14px;
+        cursor: pointer;
+        transition: background 150ms, transform 150ms;
+      }
+      button:hover { background: rgba(26, 37, 51, 0.88); }
+      button:active { transform: scale(0.98); background: rgba(26, 37, 51, 0.7); }
+      button:disabled { opacity: 0.55; cursor: default; }
+      button.ghost {
+        background: rgba(255, 255, 255, 0.25);
+        color: var(--text-main);
+        border-color: var(--glass-border);
+      }
+      .row { display: flex; gap: 10px; align-items: center; }
+      .muted { color: var(--text-sub); font-size: 12px; }
+      .error { color: #d92d20; font-size: 12px; margin: 8px 4px 0; min-height: 16px; }
+      .invite-list { display: flex; flex-direction: column; }
+      .invite {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 4px;
+        border-top: 1px solid var(--glass-divider);
+        font-size: 13px;
+      }
+      .invite:first-child { border-top: none; }
+      .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 15px; letter-spacing: 1px; }
+      .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--glass-divider); }
+      .tag.used { color: var(--text-sub); }
+      .tag.fresh { color: #1f7a3d; border-color: rgba(31, 122, 61, 0.35); }
+      .hidden { display: none !important; }
+      .stats { font-size: 12px; color: var(--text-sub); }
+      a { color: var(--text-sub); font-size: 12px; text-decoration: none; }
+      a:hover { color: var(--text-main); }
+      .toast {
+        position: fixed;
+        left: 50%;
+        bottom: 32px;
+        transform: translateX(-50%);
+        background: rgba(26, 37, 51, 0.85);
+        color: #fff;
+        padding: 8px 16px;
+        border-radius: 999px;
+        font-size: 13px;
+        opacity: 0;
+        transition: opacity 200ms;
+        pointer-events: none;
+      }
+      .toast.show { opacity: 1; }
+    </style>
+  </head>
+  <body>
+    <div class="panel">
+      <header>
+        <h1>栖页 QiyeNavi 管理</h1>
+        <button id="logout" class="ghost hidden">退出</button>
+      </header>
+      <main>
+        <section id="login-view">
+          <div class="group">
+            <h2>管理员登录</h2>
+            <div class="row">
+              <input id="admin-password" type="password" placeholder="ADMIN_PASSWORD" autocomplete="current-password" />
+              <button id="login-btn">登录</button>
+            </div>
+            <p class="error" id="login-error"></p>
+          </div>
+        </section>
+
+        <section id="admin-view" class="hidden">
+          <div class="group">
+            <h2>邀请码</h2>
+            <div class="row">
+              <button id="create-invite">生成邀请码</button>
+              <span class="stats" id="stats"></span>
+            </div>
+            <div class="invite-list" id="invite-list" style="margin-top: 10px"></div>
+          </div>
+          <p class="muted">邀请码一次性使用，7 天内有效。用户注册后即失效。</p>
+          <p><a href="/">← 返回首页</a></p>
+        </section>
+      </main>
+    </div>
+    <div class="toast" id="toast"></div>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const toast = (text) => {
+        const el = $('toast');
+        el.textContent = text;
+        el.classList.add('show');
+        clearTimeout(toast._t);
+        toast._t = setTimeout(() => el.classList.remove('show'), 1600);
+      };
+
+      const fmt = (ms) => new Date(ms).toLocaleString('zh-CN', { hour12: false });
+
+      async function request(path, options = {}) {
+        const res = await fetch(path, {
+          credentials: 'same-origin',
+          headers: options.body ? { 'content-type': 'application/json' } : undefined,
+          ...options,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '请求失败');
+        return data;
+      }
+
+      function renderInvites(payload) {
+        const list = $('invite-list');
+        const stats = payload.stats || {};
+        $('stats').textContent = '共 ' + (stats.total || 0) + ' 个，已用 ' + (stats.used || 0) + ' 个';
+        const items = payload.items || [];
+        if (!items.length) {
+          list.innerHTML = '<p class="muted" style="padding:10px 4px">还没有邀请码，点上面按钮生成一个。</p>';
+          return;
+        }
+        list.innerHTML = items
+          .map((item) => {
+            const expired = !item.usedAt && item.expiresAt < Date.now();
+            const cls = item.usedAt ? 'used' : expired ? 'used' : 'fresh';
+            const label = item.usedAt ? '已使用' : expired ? '已过期' : '可用';
+            return (
+              '<div class="invite">' +
+              '<div><div class="code">' + item.code + '</div>' +
+              '<div class="muted">创建 ' + fmt(item.createdAt) + ' · 到期 ' + fmt(item.expiresAt) + '</div></div>' +
+              '<div class="row"><span class="tag ' + cls + '">' + label + '</span>' +
+              (item.usedAt ? '' : '<button class="ghost copy" data-code="' + item.code + '">复制</button>') +
+              '</div></div>'
+            );
+          })
+          .join('');
+      }
+
+      async function loadInvites() {
+        const payload = await request('/api/admin/invites');
+        renderInvites(payload);
+      }
+
+      async function enterAdmin() {
+        $('login-view').classList.add('hidden');
+        $('admin-view').classList.remove('hidden');
+        $('logout').classList.remove('hidden');
+        await loadInvites();
+      }
+
+      $('login-btn').addEventListener('click', async () => {
+        const password = $('admin-password').value;
+        $('login-error').textContent = '';
+        if (!password) {
+          $('login-error').textContent = '请输入管理员密码';
+          return;
+        }
+        $('login-btn').disabled = true;
+        try {
+          await request('/api/admin/login', { method: 'POST', body: JSON.stringify({ password }) });
+          await enterAdmin();
+        } catch (error) {
+          $('login-error').textContent = error.message;
+        } finally {
+          $('login-btn').disabled = false;
+        }
+      });
+
+      $('admin-password').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') $('login-btn').click();
+      });
+
+      $('create-invite').addEventListener('click', async () => {
+        $('create-invite').disabled = true;
+        try {
+          const data = await request('/api/admin/invites', { method: 'POST', body: '{}' });
+          await loadInvites();
+          toast('已生成：' + data.invite.code);
+        } catch (error) {
+          toast(error.message);
+        } finally {
+          $('create-invite').disabled = false;
+        }
+      });
+
+      $('invite-list').addEventListener('click', async (e) => {
+        const btn = e.target.closest('.copy');
+        if (!btn) return;
+        const code = btn.getAttribute('data-code');
+        try {
+          await navigator.clipboard.writeText(code);
+          toast('已复制 ' + code);
+        } catch {
+          toast('复制失败，请手动选中');
+        }
+      });
+
+      $('logout').addEventListener('click', async () => {
+        await request('/api/admin/logout', { method: 'POST', body: '{}' });
+        location.reload();
+      });
+
+      (async () => {
+        try {
+          const { ok } = await request('/api/admin/session');
+          if (ok) await enterAdmin();
+        } catch {
+          /* 未登录，停留在登录界面 */
+        }
+      })();
+    </script>
+  </body>
+</html>
