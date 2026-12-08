@@ -57,7 +57,8 @@ const NavGrid = ({ apps, mode, disabled = false, onOpen, onOpenLibrary, onAppMen
   const scrollRef = useRef(null);
   const [box, setBox] = useState({ width: 720, height: 280 });
   const [page, setPage] = useState(0);
-  const [canScroll, setCanScroll] = useState(false);
+  // bottom: 内容超出可视区；top: 已离开顶部，需要把上边缘也羽化
+  const [fade, setFade] = useState({ bottom: false, top: false });
   const drag = useDragStore();
   const swipeRef = useRef(null);
   const wheelRef = useRef({ at: 0, delta: 0 });
@@ -97,19 +98,27 @@ const NavGrid = ({ apps, mode, disabled = false, onOpen, onOpenLibrary, onAppMen
     setPage((current) => clamp(current, 0, pageCount - 1));
   }, [pageCount]);
 
-  // 纵向滚动模式：只有内容超出时才显示底部渐隐
+  // 纵向滚动模式：内容超出时底部羽化；离开顶部后上边缘也羽化，
+  // 否则滚下去的图标会在容器顶边被硬裁切，出现一条生硬的亮边
   useEffect(() => {
     if (mode !== 'scroll') {
-      setCanScroll(false);
+      setFade({ bottom: false, top: false });
       return undefined;
     }
     const element = scrollRef.current;
     if (!element) return undefined;
-    const check = () => setCanScroll(element.scrollHeight > element.clientHeight + 4);
+    const check = () => {
+      const overflows = element.scrollHeight > element.clientHeight + 4;
+      const next = { bottom: overflows, top: overflows && element.scrollTop > 4 };
+      // 滚动事件很密集，状态没变时不要触发整块网格重渲染
+      setFade((prev) => (prev.bottom === next.bottom && prev.top === next.top ? prev : next));
+    };
     check();
     const observer = new ResizeObserver(check);
     observer.observe(element);
-    element.addEventListener('scroll', check);
+    // 内容高度变化（增删图标、列数变化）也要重新判断
+    if (element.firstElementChild) observer.observe(element.firstElementChild);
+    element.addEventListener('scroll', check, { passive: true });
     return () => {
       observer.disconnect();
       element.removeEventListener('scroll', check);
@@ -258,7 +267,7 @@ const NavGrid = ({ apps, mode, disabled = false, onOpen, onOpenLibrary, onAppMen
         ) : (
           <div
             ref={scrollRef}
-            className={`nav-scroll no-scrollbar ${canScroll ? 'fade-bottom' : ''}`}
+            className={`nav-scroll no-scrollbar ${fade.top ? 'fade-top' : ''} ${fade.bottom ? 'fade-bottom' : ''}`}
             style={{ touchAction: 'pan-y' }}
           >
             <div className="nav-page-grid" style={gridStyle}>

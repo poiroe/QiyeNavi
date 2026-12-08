@@ -377,6 +377,25 @@
   mask-image: linear-gradient(to bottom, transparent 0, #000 32px);
 }
 
+/* 上下同时渐隐时必须合并成一条渐变：两个单侧类特异性相同，
+   直接叠加会让后声明的整条覆盖前一条，结果只剩一侧羽化 */
+.fade-top.fade-bottom {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 32px,
+    #000 calc(100% - 48px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 32px,
+    #000 calc(100% - 48px),
+    transparent 100%
+  );
+}
+
 .text-main { color: var(--text-main); }
 .text-sub { color: var(--text-sub); }
 
