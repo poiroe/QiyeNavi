@@ -3,7 +3,8 @@ import { Search } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { recordUsageEvent } from '@/lib/usageEvents';
 
-const HISTORY_KEY = 'searchHistory';
+const LEGACY_HISTORY_KEY = 'searchHistory';
+
 const SEARCH_ENGINES = [
   { id: 'google', name: 'Google', iconSrc: '/svgs/google.svg', fallback: 'G', color: '#4285F4' },
   { id: 'bing', name: 'Bing', iconSrc: '/svgs/bing.svg', fallback: 'B', color: '#008373' },
@@ -27,30 +28,25 @@ const renderIcon = (engine, src, textClass) =>
     </span>
   );
 
+/**
+ * 搜索栏：只做「输入 → 回车 / 点按钮 → 新标签页打开搜索」，外加切换搜索引擎。
+ * 没有下拉建议：联网建议依赖的 Bing 接口已不支持浏览器跨域回调，本地搜索历史也不再记录。
+ */
 const SearchBar = ({ engine, onEngineChange, onEngage, onRelease }) => {
   const [value, setValue] = useState('');
-  const [focused, setFocused] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [suggestions, setSuggestions] = useState([]);
-  const [history, setHistory] = useState(() => {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-      return Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
-  const [activeIndex, setActiveIndex] = useState(-1);
-  const [loading, setLoading] = useState(false);
 
   const inputRef = useRef(null);
   const triggerRef = useRef(null);
-  const panelRef = useRef(null);
-  const jsonpCleanupRef = useRef(null);
-  const requestIdRef = useRef(0);
 
   useEffect(() => {
     inputRef.current?.focus({ preventScroll: true });
+    // 旧版本会把搜索词存进 localStorage，功能去掉后顺手清掉
+    try {
+      localStorage.removeItem(LEGACY_HISTORY_KEY);
+    } catch {
+      /* ignore */
+    }
   }, []);
 
   useEffect(() => {
@@ -66,122 +62,21 @@ const SearchBar = ({ engine, onEngineChange, onEngage, onRelease }) => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const query = value.trim();
-  const historyMatches = query
-    ? history.filter((item) => item.toLowerCase().includes(query.toLowerCase())).slice(0, 5)
-    : [];
-
-  const merged = (() => {
-    const seen = new Set();
-    const list = [];
-    for (const item of historyMatches) {
-      const key = item.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      list.push({ value: item, source: 'history' });
-    }
-    for (const item of suggestions) {
-      if (typeof item !== 'string') continue;
-      const key = item.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      list.push({ value: item, source: 'bing' });
-    }
-    return list.slice(0, 8);
-  })();
-
-  useEffect(() => {
-    if (!focused || !query) {
-      setSuggestions([]);
-      setLoading(false);
-      setActiveIndex(-1);
-      if (jsonpCleanupRef.current) {
-        jsonpCleanupRef.current();
-        jsonpCleanupRef.current = null;
-      }
-      return undefined;
-    }
-
-    setLoading(true);
-    const requestId = ++requestIdRef.current;
-    const timer = setTimeout(() => {
-      const callbackName = `__nav_suggest_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-      const script = document.createElement('script');
-      let settled = false;
-
-      const cleanup = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeoutId);
-        try {
-          delete window[callbackName];
-        } catch {
-          window[callbackName] = undefined;
-        }
-        script.remove();
-        if (jsonpCleanupRef.current === cleanup) jsonpCleanupRef.current = null;
-      };
-
-      const timeoutId = setTimeout(() => {
-        cleanup();
-        if (requestId === requestIdRef.current) {
-          setSuggestions([]);
-          setLoading(false);
-        }
-      }, 4000);
-
-      window[callbackName] = (data) => {
-        cleanup();
-        if (requestId !== requestIdRef.current) return;
-        const list = Array.isArray(data) && Array.isArray(data[1]) ? data[1] : [];
-        setSuggestions(list.slice(0, 8));
-        setLoading(false);
-      };
-
-      script.src = `https://api.bing.com/osjson.aspx?query=${encodeURIComponent(query)}&callback=${encodeURIComponent(callbackName)}`;
-      script.async = true;
-      script.onerror = () => {
-        cleanup();
-        if (requestId === requestIdRef.current) setLoading(false);
-      };
-      document.body.appendChild(script);
-      jsonpCleanupRef.current = cleanup;
-    }, 220);
-
-    return () => {
-      clearTimeout(timer);
-      if (jsonpCleanupRef.current) {
-        jsonpCleanupRef.current();
-        jsonpCleanupRef.current = null;
-      }
-    };
-  }, [query, focused]);
-
-  const submit = (raw) => {
-    const text = (raw ?? value).trim();
+  const submit = () => {
+    const text = value.trim();
     if (!text) return;
     recordUsageEvent('search');
-    const next = [text, ...history.filter((item) => item !== text)].slice(0, 30);
-    setHistory(next);
-    try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
-    } catch {
-      /* ignore */
-    }
     if (/^https?:\/\//i.test(text)) {
       window.open(text, '_blank');
     } else {
       window.open((URLS[engine] || URLS.bing)(text), '_blank');
     }
     setValue('');
-    setFocused(false);
     setMenuOpen(false);
-    setActiveIndex(-1);
     requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
   };
 
   const activeEngine = SEARCH_ENGINES.find((item) => item.id === engine) || SEARCH_ENGINES[1];
-  const showPanel = focused && query && (merged.length > 0 || loading);
 
   return (
     <form
@@ -249,46 +144,25 @@ const SearchBar = ({ engine, onEngineChange, onEngage, onRelease }) => {
           type="text"
           placeholder="搜索或输入网址…"
           value={value}
-          onChange={(event) => {
-            setValue(event.target.value);
-            setActiveIndex(-1);
-          }}
-          onFocus={() => setFocused(true)}
+          onChange={(event) => setValue(event.target.value)}
           onBlur={(event) => {
             const next = event.relatedTarget;
-            // 焦点落到搜索建议、引擎按钮或引擎菜单里都不算离开（菜单是 portal 出去的，单独判断）
+            // 焦点落到引擎按钮或引擎菜单里都不算离开（菜单是 portal 出去的，单独判断）
             const insideMenu = typeof next?.closest === 'function' && next.closest('.search-engine-menu');
-            if (next && (panelRef.current?.contains(next) || triggerRef.current?.contains(next) || insideMenu)) {
+            if (next && (triggerRef.current?.contains(next) || insideMenu)) {
               return;
             }
-            setFocused(false);
             setMenuOpen(false);
-            // 真正离开搜索栏（点到别处 / Esc / 窗口失焦）才让壁纸回位
+            // 离开搜索栏（点到别处 / Esc / 窗口失焦）才让壁纸回位
             onRelease?.();
           }}
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
-              setActiveIndex(-1);
-              setFocused(false);
               inputRef.current?.blur();
               return;
             }
             // 直接开始打字也算"进入搜索"
             onEngage?.();
-            if (event.key === 'ArrowDown' && merged.length) {
-              event.preventDefault();
-              setActiveIndex((prev) => (prev + 1 >= merged.length ? 0 : prev + 1));
-              return;
-            }
-            if (event.key === 'ArrowUp' && merged.length) {
-              event.preventDefault();
-              setActiveIndex((prev) => (prev - 1 < 0 ? merged.length - 1 : prev - 1));
-              return;
-            }
-            if (event.key === 'Enter' && activeIndex >= 0 && merged[activeIndex]) {
-              event.preventDefault();
-              submit(merged[activeIndex].value);
-            }
           }}
         />
 
@@ -302,25 +176,6 @@ const SearchBar = ({ engine, onEngineChange, onEngage, onRelease }) => {
           <Search size={19} strokeWidth={2.2} />
         </button>
       </div>
-
-      {showPanel ? (
-        <div ref={panelRef} className="search-suggest glass-panel">
-          {loading && !merged.length ? <div className="search-suggest-empty">正在获取搜索建议…</div> : null}
-          {merged.map((item, index) => (
-            <button
-              key={`${item.source}-${item.value}`}
-              type="button"
-              className={`search-suggest-item ${index === activeIndex ? 'is-active' : ''}`}
-              onMouseDown={(event) => event.preventDefault()}
-              onMouseEnter={() => setActiveIndex(index)}
-              onClick={() => submit(item.value)}
-            >
-              <span className="search-suggest-text">{item.value}</span>
-              <span className="search-suggest-tag">{item.source === 'history' ? '历史' : 'Bing'}</span>
-            </button>
-          ))}
-        </div>
-      ) : null}
     </form>
   );
 };
