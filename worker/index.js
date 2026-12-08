@@ -63,6 +63,24 @@ const isOwnSiteRequest = (request) => {
 };
 
 /**
+ * 写接口的 CSRF 校验。Cookie 是 SameSite=Lax，跨站 POST 带不上，
+ * 但同区的其他子域名算 same-site、Cookie 照样带，所以不能只靠 SameSite。
+ * 浏览器发的写请求一定带 Origin，同源页面带的是本站 Origin；
+ * 没有 Origin 的是非浏览器客户端（curl 等），它本来就得自己带 Cookie，不构成 CSRF。
+ */
+const isAllowedMutation = (request) => {
+  const host = new URL(request.url).hostname.toLowerCase();
+  if (LOCAL_HOSTS.test(host)) return true;
+
+  const origin = request.headers.get('origin');
+  if (origin && hostOf(origin) !== host) return false;
+
+  const site = (request.headers.get('sec-fetch-site') || '').toLowerCase();
+  if (site === 'same-site' || site === 'cross-site') return false;
+  return true;
+};
+
+/**
  * 入口限流：都靠 isolate 内存计数，不写 KV。
  * 免费额度（KV 1000 写/天、D1 10 万请求/天）不能被一个 IP 打空，
  * 所以既有「所有 API 的总闸门」，也有针对会写库/写 KV/出站的专项限制。
@@ -108,13 +126,7 @@ async function handleRegister(request, env) {
   if (password.length < 6) return bad('密码至少 6 位', 400, 'password_short');
   if (password.length > 128) return bad('密码过长');
 
-  const digest = await hashPassword(password, env.PASSWORD_PEPPER);
-
-  const existing = await env.NAV_DB.prepare('SELECT id FROM users WHERE password_hash = ?')
-    .bind(digest)
-    .first();
-  if (existing) return bad('请更换密码', 409, 'password_taken');
-
+  // 先验邀请码再查密码是否占用：否则没邀请码的人也能拿注册接口探「这个密码有没有人在用」
   const invite = await env.NAV_DB.prepare(
     'SELECT code, expires_at, used_at FROM invites WHERE code = ?'
   )
@@ -123,6 +135,13 @@ async function handleRegister(request, env) {
 
   if (!invite || invite.used_at) return bad('邀请码无效或已被使用', 400, 'invite_invalid');
   if (Number(invite.expires_at) < now()) return bad('邀请码已过期', 400, 'invite_expired');
+
+  const digest = await hashPassword(password, env.PASSWORD_PEPPER);
+
+  const existing = await env.NAV_DB.prepare('SELECT id FROM users WHERE password_hash = ?')
+    .bind(digest)
+    .first();
+  if (existing) return bad('请更换密码', 409, 'password_taken');
 
   const uid = randomId();
   const stamp = now();
@@ -378,6 +397,10 @@ const api = async (request, env) => {
   // 总闸门：匿名也能打的 health / admin/session / logout 等只读入口一并兜住，
   // 免得有人拿最便宜的接口把 Worker 请求数刷光
   if (!globalIpLimit(ip).allowed) return bad(TOO_FREQUENT, 429, 'rate_limited');
+
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !isAllowedMutation(request)) {
+    return bad('仅限本站页面使用', 403, 'forbidden');
+  }
 
   if (path === '/api/health') return json({ ok: true });
 

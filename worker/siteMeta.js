@@ -316,6 +316,18 @@ export const isPrivateHost = (hostname) => {
   return false;
 };
 
+/**
+ * 目标地址的统一校验：入口和每一跳重定向都要过。
+ * 只查入口的话，对方一个 302 就能把请求带到非常规端口或带凭据的地址上。
+ */
+const isAllowedTarget = (url, allowLocal) => {
+  if (!/^https?:$/.test(url.protocol)) return false;
+  if (!url.hostname || url.username || url.password) return false;
+  if (url.port && !['80', '443'].includes(url.port)) return false;
+  if (!allowLocal && isPrivateHost(url.hostname)) return false;
+  return true;
+};
+
 const latin1 = (bytes) => {
   let out = '';
   for (let i = 0; i < bytes.length; i += 8192) {
@@ -383,8 +395,7 @@ async function fetchPage(target, { allowLocal }) {
     let current = target;
 
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      const hostname = new URL(current).hostname;
-      if (!allowLocal && isPrivateHost(hostname)) throw new MetaError('blocked');
+      if (!isAllowedTarget(new URL(current), allowLocal)) throw new MetaError('blocked');
 
       const response = await fetch(current, {
         method: 'GET',
