@@ -67,13 +67,27 @@ const isOwnSiteRequest = (request) => {
  * 但同区的其他子域名算 same-site、Cookie 照样带，所以不能只靠 SameSite。
  * 浏览器发的写请求一定带 Origin，同源页面带的是本站 Origin；
  * 没有 Origin 的是非浏览器客户端（curl 等），它本来就得自己带 Cookie，不构成 CSRF。
+ * Origin 要连端口和协议一起比：只比主机名的话，同主机不同端口（如 :8080）上的页面
+ * 在不带 Sec-Fetch-Site 的老浏览器里会被当成同源。
  */
 const isAllowedMutation = (request) => {
-  const host = new URL(request.url).hostname.toLowerCase();
+  const url = new URL(request.url);
+  const host = url.hostname.toLowerCase();
   if (LOCAL_HOSTS.test(host)) return true;
 
   const origin = request.headers.get('origin');
-  if (origin && hostOf(origin) !== host) return false;
+  if (origin) {
+    try {
+      const source = new URL(origin);
+      // 浏览器发来的 Origin 只有协议 + 主机（可带端口）；带路径、查询串或片段的都不是合法同源头
+      const wellFormed = /^https?:\/\/[^/?#]+$/i.test(origin);
+      if (!wellFormed || source.host.toLowerCase() !== url.host.toLowerCase() || source.protocol !== url.protocol) {
+        return false;
+      }
+    } catch {
+      return false; // null / 非法值
+    }
+  }
 
   const site = (request.headers.get('sec-fetch-site') || '').toLowerCase();
   if (site === 'same-site' || site === 'cross-site') return false;

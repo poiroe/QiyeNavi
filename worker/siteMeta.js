@@ -496,12 +496,8 @@ async function parsePage(html, baseUrl, allowLocal = false) {
     try {
       const resolved = new URL(iconHref, baseUrl);
       const url = resolved.toString();
-      // 前端会直接拿它当 <img src>：只放 http(s)、非内网、长度可控的地址出去
-      if (
-        /^https?:$/.test(resolved.protocol) &&
-        (allowLocal || !isPrivateHost(resolved.hostname)) &&
-        url.length <= 2048
-      ) {
+      // 前端会直接拿它当 <img src>：与回源同一套标准（http(s)、常规端口、无凭据、非内网），长度可控
+      if (isAllowedTarget(resolved, allowLocal) && url.length <= 2048) {
         icon = url;
       }
     } catch {

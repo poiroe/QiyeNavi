@@ -11,6 +11,11 @@ not_found_handling = "single-page-application"
 # 壁纸也要过 Worker 做同源防盗链；文件本身有半年强缓存，正常访问几乎不会重复回源
 run_worker_first = ["/api/*", "/admin", "/admin/*", "/wallpapers/*"]
 
+# Workers Logs 对新建 Worker 默认开启；被刷时每次调用都会产生调用日志。
+# 这里显式关闭，避免部署时把控制台里的设置覆盖回去。排障需要时再临时打开。
+[observability]
+enabled = false
+
 # KV：图标缓存、天气缓存、登录限流、背景图池
 # 不写 namespace ID。首次部署时 Wrangler 会自动创建并绑定，
 # 之后即使仓库里没有 ID，也会继续使用已经绑定的资源。
