@@ -6,7 +6,9 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/poiroe/QiyeNavi)
 
-基于 Navinocode（MIT，https://github.com/XuYouo/Navinocode）二次发布。
+基于 [Navinocode](https://github.com/XuYouo/Navinocode)（MIT）二次发布。
+
+![栖页 QiyeNavi 首页](screenshot.webp)
 
 ## 功能
 
