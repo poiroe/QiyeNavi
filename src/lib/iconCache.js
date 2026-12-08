@@ -28,6 +28,7 @@ const pushQueue = new Map();
 
 let flushTimer = null;
 let pushTimer = null;
+let pushRetryTimer = null;
 
 export const domainOfUrl = (url) => {
   try {
@@ -105,6 +106,29 @@ const loadImage = (url) =>
     image.src = url;
   });
 
+const sendPush = async (items, retried) => {
+  try {
+    await api.saveIcons(items);
+  } catch (error) {
+    // 服务端对图标写入有最小间隔：这一批别丢，合并回队列稍后补发一次
+    if (error?.status === 429 && !retried) {
+      for (const [key, value] of Object.entries(items)) {
+        if (!pushQueue.has(key)) pushQueue.set(key, value);
+      }
+      if (!pushTimer && !pushRetryTimer) {
+        pushRetryTimer = setTimeout(() => {
+          pushRetryTimer = null;
+          const retryItems = {};
+          for (const [key, value] of pushQueue.entries()) retryItems[key] = value;
+          pushQueue.clear();
+          if (Object.keys(retryItems).length) sendPush(retryItems, true);
+        }, 3200);
+      }
+    }
+    /* 其它失败不影响当前页面，本地缓存已经写好了 */
+  }
+};
+
 const queuePush = (domain, entry) => {
   pushQueue.set(domain, { t: entry.type, v: entry.type === 'text' ? 'letter' : entry.value });
   if (pushTimer) return;
@@ -114,11 +138,7 @@ const queuePush = (domain, entry) => {
     const items = {};
     for (const [key, value] of pushQueue.entries()) items[key] = value;
     pushQueue.clear();
-    try {
-      await api.saveIcons(items);
-    } catch {
-      /* 缓存写入失败不影响当前页面 */
-    }
+    await sendPush(items, false);
   }, 1200);
 };
 

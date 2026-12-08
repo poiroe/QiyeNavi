@@ -278,13 +278,41 @@ class MetaError extends Error {
   }
 }
 
-const isPrivateHost = (hostname) => {
+/** 私有 / 保留 / 特殊用途网段，逐跳都要挡（含十进制、八进制、IPv4 映射写法） */
+const PRIVATE_V4 = [
+  /^0\./, // 0.0.0.0/8
+  /^10\./,
+  /^127\./,
+  /^169\.254\./, // 链路本地，云元数据也在这里
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // 100.64.0.0/10
+  /^192\.168\./,
+  /^192\.0\./, // 192.0.0.0/24 等保留段
+  /^198\.(1[89])\./, // 198.18.0.0/15
+  /^172\.(1[6-9]|2\d|3[01])\./,
+  /^(22[4-9]|23\d|24\d|25[0-5])\./, // 组播 224/4 与保留 240/4
+];
+
+export const isPrivateHost = (hostname) => {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (host === 'localhost' || host.endsWith('.localhost')) return true;
-  if (host === 'metadata.google.internal' || host === '169.254.169.254') return true;
-  if (/^(10|127)\./.test(host) || /^192\.168\./.test(host)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
-  if (host === '::1' || host.startsWith('fc') || host.startsWith('fd')) return true;
+  if (host === 'metadata.google.internal' || host.includes('%')) return true;
+
+  // ::ffff:127.0.0.1 这类 IPv4 映射地址，拆出最后的点分地址再判一次；
+  // URL 解析器本身也会把 2130706433 / 0x7f000001 规范化成点分十进制。
+  const mapped = /^(?:0:){0,5}:?(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+  const v4 = mapped ? mapped[1] : host;
+  // 只有「纯数字/点」的主机名才按 IP 判，否则 10.example.com 这种域名会被前缀误伤
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return true;
+  if (
+    /^[\d.]+$/.test(v4) &&
+    (PRIVATE_V4.some((pattern) => pattern.test(v4)) || /(^|\.)0\d/.test(v4))
+  ) {
+    return true;
+  }
+
+  if (host === '::' || host === '::1' || host.startsWith('::ffff:')) return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(host)) return true; // fc00::/7 唯一本地
+  if (/^fe[89ab][0-9a-f]:/i.test(host)) return true; // fe80::/10 链路本地
   return false;
 };
 
@@ -402,7 +430,7 @@ async function fetchPage(target, { allowLocal }) {
 }
 
 /** 用 HTMLRewriter 只抓 head 需要的几个字段（不构造 DOM、不读 body 文本节点） */
-async function parsePage(html, baseUrl) {
+async function parsePage(html, baseUrl, allowLocal = false) {
   const fields = { og: '', app: '', apple: '', title: '' };
   const titleParts = [];
   const ldParts = [];
@@ -453,10 +481,18 @@ async function parsePage(html, baseUrl) {
   await rewriter.transform(new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })).text();
 
   let icon = '';
-  if (iconHref) {
+  if (iconHref && iconHref.length <= 2048) {
     try {
       const resolved = new URL(iconHref, baseUrl);
-      if (/^https?:$/.test(resolved.protocol)) icon = resolved.toString();
+      const url = resolved.toString();
+      // 前端会直接拿它当 <img src>：只放 http(s)、非内网、长度可控的地址出去
+      if (
+        /^https?:$/.test(resolved.protocol) &&
+        (allowLocal || !isPrivateHost(resolved.hostname)) &&
+        url.length <= 2048
+      ) {
+        icon = url;
+      }
     } catch {
       icon = '';
     }
@@ -474,8 +510,10 @@ async function parsePage(html, baseUrl) {
  * 限流计数：KV 是最终一致的，写入后同一分钟内还可能读到旧值（各 colo 的读缓存），
  * 光靠 KV 会让额度形同虚设。所以叠一层 isolate 内的计数，取两者较大值：
  * 单实例能精确卡住，跨实例由 KV 兜住。
+ * KV 只在第 1 / 一半 / 满额 三个节点写，其余请求纯内存，避免抓几个站点就打空当天写额度。
  */
 const LOCAL_HITS = new Map();
+const RATE_MID = Math.ceil(RATE_LIMIT / 2);
 
 async function bumpRate(env, uid) {
   const minute = Math.floor(Date.now() / 60000);
@@ -488,6 +526,11 @@ async function bumpRate(env, uid) {
       if (!key.endsWith(`:${minute}`)) LOCAL_HITS.delete(key);
     }
   }
+
+  if (local > RATE_LIMIT) return false;
+
+  // 中间的请求不落 KV：本地计数已经能精确拒绝，KV 只负责让别的实例看到起点与中段进度
+  if (local !== 1 && local !== RATE_MID && local !== RATE_LIMIT) return true;
 
   const bucket = `site-meta:rl:${uid}:${minute}`;
   const stored = Number(await env.NAV_KV.get(bucket).catch(() => '0')) || 0;
@@ -510,7 +553,14 @@ export async function handleSiteMeta(env, request, uid) {
   }
 
   const domain = target.hostname.toLowerCase().replace(/^www\./, '');
-  if (!/^https?:$/.test(target.protocol) || !domain) {
+  // 只允许常规 Web 端口、不带凭据：别让这个代取接口变成打任意端口的探针
+  if (
+    !/^https?:$/.test(target.protocol) ||
+    !domain ||
+    (target.port && !['80', '443'].includes(target.port)) ||
+    target.username ||
+    target.password
+  ) {
     return json({ name: '', icon: null, source: 'fallback', reason: 'invalid' });
   }
 
@@ -541,7 +591,7 @@ export async function handleSiteMeta(env, request, uid) {
     // 编解码不了就别硬猜，回退域名，绝不输出乱码名称
     if (!html) throw new MetaError('error');
 
-    const { fields, icon } = await parsePage(html, page.url);
+    const { fields, icon } = await parsePage(html, page.url, allowLocal);
     const picked = chooseName(fields);
 
     result = picked.name

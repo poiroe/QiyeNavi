@@ -7,7 +7,9 @@ import {
   clientIp,
   cookie,
   createAdminCookie,
+  createRateLimiter,
   createSessionCookie,
+  createThrottle,
   hashPassword,
   isAdmin,
   isHttps,
@@ -27,6 +29,28 @@ import { handleSiteMeta } from './siteMeta.js';
 const MAX_STATE_BYTES = 200 * 1024;
 const ICON_KEY = (uid) => `icons:${uid}`;
 
+const TOO_FREQUENT = '操作过于频繁，请稍后再试';
+
+/**
+ * 入口限流：都靠 isolate 内存计数，不写 KV。
+ * 免费额度（KV 1000 写/天、D1 10 万请求/天）不能被一个 IP 打空，
+ * 所以既有「所有 API 的总闸门」，也有针对会写库/写 KV/出站的专项限制。
+ */
+const globalIpLimit = createRateLimiter({ limit: 180, window: 60 });
+const registerLimit = createRateLimiter({ limit: 10, window: 10 * 60 });
+const adminLoginLimit = createRateLimiter({ limit: 5, window: 15 * 60 });
+const loginLimit = createRateLimiter({ limit: 20, window: 60 });
+const backgroundLimit = createRateLimiter({ limit: 30, window: 60 });
+const inviteLimit = createRateLimiter({ limit: 10, window: 60 });
+const readStateLimit = createRateLimiter({ limit: 60, window: 60 });
+const stateLimit = createRateLimiter({ limit: 30, window: 60 });
+// 3 秒间隔本身就是 20 次/分钟的上限，这里保持一致，别让首次批量解析图标被第二条规则误伤
+const iconsLimit = createRateLimiter({ limit: 20, window: 60 });
+const MAX_UNUSED_INVITES = 100;
+const stateGap = createThrottle(1000);
+const iconsGap = createThrottle(3000);
+const iconDeleteGap = createThrottle(3000);
+
 const requireUser = async (request, env) => {
   const uid = await readSession(request, env);
   if (!uid) return null;
@@ -40,8 +64,13 @@ async function handleRegister(request, env) {
     return bad('服务端未配置密码密钥', 500);
   }
 
+  // 注册要查两次 D1（密码重复 + 邀请码），匿名可打，必须先挡一道
+  if (!registerLimit(clientIp(request)).allowed) {
+    return bad(TOO_FREQUENT, 429, 'rate_limited');
+  }
+
   const body = await readJson(request);
-  const code = String(body?.code || '').trim().toUpperCase();
+  const code = String(body?.code || '').trim().toUpperCase().slice(0, 64);
   const password = String(body?.password || '');
 
   if (!code) return bad('请填写邀请码');
@@ -95,6 +124,8 @@ async function handleLogin(request, env) {
   if (!env.PASSWORD_PEPPER) return bad('服务端未配置密码密钥', 500);
 
   const ip = clientIp(request);
+  // 成功登录也会写一次 D1（last_login_at），单靠失败锁定挡不住拿着正确密码反复刷
+  if (!loginLimit(ip).allowed) return bad(TOO_FREQUENT, 429, 'rate_limited');
   if (await isRateLimited(env, ip)) {
     return bad(RATE_LIMIT_MESSAGE, 429, 'rate_limited');
   }
@@ -102,6 +133,7 @@ async function handleLogin(request, env) {
   const body = await readJson(request);
   const password = String(body?.password || '');
   if (!password) return bad('请输入密码');
+  if (password.length > 128) return bad('密码过长');
 
   const digest = await hashPassword(password, env.PASSWORD_PEPPER);
   const user = await env.NAV_DB.prepare('SELECT id FROM users WHERE password_hash = ?')
@@ -132,6 +164,8 @@ async function handleLogout(request) {
 /* ------------------------------- 用户数据 ------------------------------- */
 
 async function handleGetState(request, env, uid) {
+  if (!readStateLimit(uid).allowed) return bad(TOO_FREQUENT, 429, 'rate_limited');
+
   const row = await env.NAV_DB.prepare('SELECT data, updated_at FROM user_state WHERE user_id = ?')
     .bind(uid)
     .first();
@@ -148,6 +182,9 @@ async function handleGetState(request, env, uid) {
 }
 
 async function handlePutState(request, env, uid) {
+  // 一次拖拽可能连发几十条保存请求：先拦 1 秒内的重复，再限每分钟次数，避免把 D1 写额度刷空
+  if (!stateLimit(uid).allowed || !stateGap(uid)) return bad(TOO_FREQUENT, 429, 'rate_limited');
+
   const body = await readJson(request);
   if (!body || typeof body.data !== 'object' || body.data === null) {
     return bad('数据格式不正确');
@@ -171,7 +208,8 @@ async function handlePutState(request, env, uid) {
 
 async function handleGetIcons(request, env, uid) {
   const url = new URL(request.url);
-  const domains = (url.searchParams.get('domains') || '')
+  const raw = (url.searchParams.get('domains') || '').slice(0, 2048);
+  const domains = raw
     .split(',')
     .map((d) => d.trim().toLowerCase())
     .filter(Boolean)
@@ -190,6 +228,9 @@ async function handleGetIcons(request, env, uid) {
 }
 
 async function handlePutIcons(request, env, uid) {
+  // 每次都会 put 一次 KV，必须限流：5 次拖拽就会写 5 次额度
+  if (!iconsLimit(uid).allowed || !iconsGap(uid)) return bad(TOO_FREQUENT, 429, 'rate_limited');
+
   const body = await readJson(request);
   const incoming = body?.items;
   if (!incoming || typeof incoming !== 'object') return bad('数据格式不正确');
@@ -221,6 +262,8 @@ async function handlePutIcons(request, env, uid) {
 }
 
 async function handleClearIcons(env, uid) {
+  // KV 的 delete 和 put 一样计入写额度，不能让人无限点「清空图标缓存」
+  if (!iconsLimit(uid).allowed || !iconDeleteGap(uid)) return bad(TOO_FREQUENT, 429, 'rate_limited');
   await env.NAV_KV.delete(ICON_KEY(uid));
   return json({ ok: true });
 }
@@ -229,11 +272,22 @@ async function handleClearIcons(env, uid) {
 
 async function handleAdminLogin(request, env) {
   if (!env.ADMIN_PASSWORD) return bad('服务端未配置管理员密码', 500);
+
+  // 管理员密码是单一静态口令，没有锁定就等于是可无限次的在线爆破（拿到就能无限生成邀请码）
+  const ip = clientIp(request);
+  if (!adminLoginLimit(ip).allowed) {
+    return bad(RATE_LIMIT_MESSAGE, 429, 'rate_limited');
+  }
+
   const body = await readJson(request);
   const password = String(body?.password || '');
+  if (password.length > 128) return bad('密码过长');
   if (!timingSafeEqual(password, env.ADMIN_PASSWORD)) {
     return bad('管理员密码不正确', 401);
   }
+
+  // 登录成功清零，避免正常管理员多次登录被自己的限流锁住
+  adminLoginLimit.reset(ip);
   const cookieValue = await createAdminCookie(env, request);
   return json({ ok: true }, { headers: { 'set-cookie': cookieValue } });
 }
@@ -242,8 +296,19 @@ async function handleAdminInvites(request, env) {
   if (!(await isAdmin(request, env))) return bad('未登录', 401);
 
   if (request.method === 'POST') {
-    const code = randomCode(8);
+    // 拿到 admin 会话后能无限 INSERT：既要限频率，也要给未使用邀请码一个总量上限
+    if (!inviteLimit(clientIp(request)).allowed) return bad(TOO_FREQUENT, 429, 'rate_limited');
     const stamp = now();
+    const pending = await env.NAV_DB.prepare(
+      'SELECT COUNT(*) AS n FROM invites WHERE used_at IS NULL AND expires_at > ?'
+    )
+      .bind(stamp)
+      .first();
+    if (Number(pending?.n || 0) >= MAX_UNUSED_INVITES) {
+      return bad('未使用的邀请码过多，请先清理', 429, 'invite_cap');
+    }
+
+    const code = randomCode(8);
     const expiresAt = stamp + 7 * 86400000;
     await env.NAV_DB.prepare(
       'INSERT INTO invites (code, created_at, expires_at) VALUES (?, ?, ?)'
@@ -277,10 +342,20 @@ const api = async (request, env) => {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '') || '/api';
   const method = request.method;
+  const ip = clientIp(request);
+
+  // 总闸门：匿名也能打的 health / admin/session / logout 等只读入口一并兜住，
+  // 免得有人拿最便宜的接口把 Worker 请求数刷光
+  if (!globalIpLimit(ip).allowed) return bad(TOO_FREQUENT, 429, 'rate_limited');
 
   if (path === '/api/health') return json({ ok: true });
 
-  if (path === '/api/background') return handleBackground(env, request);
+  if (path === '/api/background') {
+    if (method !== 'GET') return bad('方法不支持', 405);
+    // 壁纸兜底路径会向外部图站发请求，限制得比普通只读接口更严
+    if (!backgroundLimit(ip).allowed) return bad(TOO_FREQUENT, 429, 'rate_limited');
+    return handleBackground(env, request);
+  }
 
   if (path === '/api/admin/login' && method === 'POST') return handleAdminLogin(request, env);
   if (path === '/api/admin/invites') return handleAdminInvites(request, env);
@@ -318,7 +393,7 @@ const api = async (request, env) => {
     if (method === 'DELETE') return handleClearIcons(env, uid);
   }
 
-  if (path === '/api/weather') return handleWeather(request, env);
+  if (path === '/api/weather') return handleWeather(request, env, uid);
 
   // 需要登录：由上面 requireUser 挡住，未登录到不了这里
   if (path === '/api/site-meta') return handleSiteMeta(env, request, uid);

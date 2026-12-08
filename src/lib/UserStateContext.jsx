@@ -53,6 +53,7 @@ export const UserStateProvider = ({ userId, onUnauthorized, children }) => {
   const timerRef = useRef(null);
   const latestRef = useRef(data);
   const dirtyRef = useRef(false);
+  const retryRef = useRef(0);
 
   latestRef.current = data;
 
@@ -111,12 +112,23 @@ export const UserStateProvider = ({ userId, onUnauthorized, children }) => {
       await api.saveState(latestRef.current);
       setSaveStatus('saved');
       writeCache(userId, latestRef.current);
+      retryRef.current = 0;
     } catch (error) {
       if (error?.status === 401) {
         onUnauthorized?.();
         return;
       }
       dirtyRef.current = true;
+      // 服务端对写入有最小间隔：被 429 挡掉的这次改动要补发，不能只标 error 就丢掉
+      if (error?.status === 429 && retryRef.current < 2) {
+        retryRef.current += 1;
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          flush();
+        }, 1200);
+        return;
+      }
       setSaveStatus('error');
     }
   }, [userId, onUnauthorized]);

@@ -1,7 +1,13 @@
-import { json } from './util.js';
+import { createRateLimiter, fetchWithTimeout, json } from './util.js';
 
 const GEO_CACHE_TTL = 7 * 86400;
-const WEATHER_TTL = 30 * 60; // 天气按位置缓存 30 分钟
+const WEATHER_TTL = 3 * 3600; // 天气按位置缓存 3 小时（KV 与回源缓存保持一致）
+
+/**
+ * 每个用户每分钟最多 10 次。缓存命中不写 KV，但「换一个没查过的城市名」会触发
+ * geocode 回源 + 一次 KV 写，所以限流必须在解析城市之前。
+ */
+const weatherLimit = createRateLimiter({ limit: 10, window: 60 });
 
 const FALLBACK = { latitude: 39.9042, longitude: 116.4074, name: '北京' };
 
@@ -18,16 +24,26 @@ async function geocode(env, city) {
   url.searchParams.set('language', 'zh');
   url.searchParams.set('format', 'json');
 
-  const res = await fetch(url.toString(), { cf: { cacheTtl: 86400 } });
+  let res;
+  try {
+    res = await fetchWithTimeout(url.toString(), { cf: { cacheTtl: 86400 } }, 5000);
+  } catch {
+    return null; // 上游挂起或网络异常：直接当作没查到，不让请求一直挂着
+  }
   if (!res.ok) return null;
-  const data = await res.json();
+  const data = await res.json().catch(() => null);
   const hit = data?.results?.[0];
   if (!hit) return null;
 
+  const latitude = Number(hit.latitude);
+  const longitude = Number(hit.longitude);
+  // 坐标异常会让缓存键变成 wx:NaN:NaN，之后每次都 miss → 每次回源 + 每次写 KV
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+
   const place = {
-    latitude: hit.latitude,
-    longitude: hit.longitude,
-    name: hit.name || city,
+    latitude,
+    longitude,
+    name: String(hit.name || city).slice(0, 40),
   };
   await env.NAV_KV.put(key, JSON.stringify(place), { expirationTtl: GEO_CACHE_TTL });
   return place;
@@ -35,9 +51,13 @@ async function geocode(env, city) {
 
 /**
  * 天气：默认使用 request.cf 的经纬度/城市；设置里填了城市则走 Open-Meteo Geocoding。
- * 结果按位置缓存 30 分钟（KV）。
+ * 结果按位置缓存 3 小时（KV），回源缓存同步设为 3 小时。
  */
-export async function handleWeather(request, env) {
+export async function handleWeather(request, env, uid) {
+  if (!weatherLimit(uid || request.headers.get('cf-connecting-ip') || 'unknown').allowed) {
+    return json({ error: '刷新太频繁，请稍后再试' }, { status: 429 });
+  }
+
   const url = new URL(request.url);
   const city = (url.searchParams.get('city') || '').trim().slice(0, 40);
 
@@ -47,15 +67,13 @@ export async function handleWeather(request, env) {
     if (!place) return json({ error: '未找到该城市，请换个名字试试' }, { status: 404 });
   } else {
     const cf = request.cf || {};
-    if (cf.latitude != null && cf.longitude != null) {
-      place = {
-        latitude: Number(cf.latitude),
-        longitude: Number(cf.longitude),
-        name: cf.city || cf.region || '',
-      };
-    } else {
-      place = FALLBACK;
-    }
+    const lat = cf.latitude != null ? Number(cf.latitude) : NaN;
+    const lon = cf.longitude != null ? Number(cf.longitude) : NaN;
+    // 非法坐标会污染缓存键，导致每次都 miss，必须回落到固定位置
+    place =
+      Number.isFinite(lat) && Number.isFinite(lon)
+        ? { latitude: lat, longitude: lon, name: String(cf.city || cf.region || '').slice(0, 40) }
+        : FALLBACK;
   }
 
   const cacheKey = `wx:${round(place.latitude)}:${round(place.longitude)}`;
@@ -68,10 +86,15 @@ export async function handleWeather(request, env) {
   forecastUrl.searchParams.set('current', 'temperature_2m,weather_code,is_day');
   forecastUrl.searchParams.set('timezone', 'auto');
 
-  const res = await fetch(forecastUrl.toString(), { cf: { cacheTtl: 1800 } });
+  let res;
+  try {
+    res = await fetchWithTimeout(forecastUrl.toString(), { cf: { cacheTtl: WEATHER_TTL } }, 5000);
+  } catch {
+    return json({ error: '天气服务暂时不可用' }, { status: 502 });
+  }
   if (!res.ok) return json({ error: '天气服务暂时不可用' }, { status: 502 });
 
-  const data = await res.json();
+  const data = await res.json().catch(() => null);
   const current = data?.current || {};
   const payload = {
     city: place.name || city || '',
@@ -172,17 +195,20 @@ export async function handleBackground(env, request) {
   }
 
   try {
-    const res = await fetch(ANIME_API, { redirect: 'manual', cf: { cacheTtl: 0 } });
+    // 这个第三方图站偶尔会挂住；3 秒拿不到就走照片池，别让请求一直占着并发
+    const res = await fetchWithTimeout(ANIME_API, { redirect: 'manual', cf: { cacheTtl: 0 } }, 3000);
     const location = res.headers.get('location');
     if (location) {
-      const url = new URL(location, ANIME_API).toString();
-      return json(
-        { items: [{ url, tone: 'auto' }], source: 'anime' },
-        { headers: { 'cache-control': 'no-store' } }
-      );
+      const resolved = new URL(location, ANIME_API);
+      if (/^https?:$/.test(resolved.protocol)) {
+        return json(
+          { items: [{ url: resolved.toString(), tone: 'auto' }], source: 'anime' },
+          { headers: { 'cache-control': 'no-store' } }
+        );
+      }
     }
   } catch {
-    /* 走兜底 */
+    /* 超时 / 网络异常 / 非法跳转地址：统一走下面的兜底 */
   }
 
   const items = await photoPool(env);
