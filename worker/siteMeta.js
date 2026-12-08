@@ -10,7 +10,7 @@ import { json } from './util.js';
  * - 5 秒总超时（含全部重定向），最多跟 5 跳；只吃 text/html。
  * - 最多读 256KB，读到 </head> 立刻停并 cancel reader（og:site_name 等都在 head 里，比这更早）。
  * - 任何失败都不抛 500，统一 200 + 域名回退 + reason，前端只需一条成功分支。
- * - 成功缓存 30 天、失败 1 天，都按域名（同一域名的不同路径共用）。
+ * - 成功缓存半年、失败 1 天，都按域名（同一域名的不同路径共用）。
  */
 
 const BROWSER_UA =
@@ -19,7 +19,7 @@ const BROWSER_UA =
 const MAX_BYTES = 256 * 1024;
 const FETCH_TIMEOUT_MS = 5000;
 const MAX_REDIRECTS = 5;
-const OK_TTL = 30 * 86400;
+const OK_TTL = 180 * 86400;
 const FAIL_TTL = 86400;
 const RATE_LIMIT = 30; // 每分钟每用户，只统计真正回源的请求
 const RATE_TTL = 120;
@@ -571,7 +571,7 @@ export async function handleSiteMeta(env, request, uid) {
   const inboundHost = requestUrl.hostname;
   const allowLocal = /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/.test(inboundHost);
 
-  // 1) KV：成功 30 天、失败 1 天。命中失败缓存时直接回退，不再打扰对方站点。
+  // 1) KV：成功半年、失败 1 天。命中失败缓存时直接回退，不再打扰对方站点。
   const key = allowLocal ? `site-meta:dev:${target.host}${target.pathname}` : cacheKey(domain);
   const cached = await env.NAV_KV.get(key, 'json').catch(() => null);
   if (cached && cached.name) {

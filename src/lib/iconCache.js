@@ -3,21 +3,22 @@ import { api } from '@/lib/api';
 
 /**
  * 图标获取与缓存
- * 顺序：favicon.im → Google s2(sz=256) → icon.horse → icon.bqb.cool
- * 判定：加载失败、尺寸 < 96px（含 Google 默认占位地球）则换下一个来源；全部失败用首字。
- * 缓存：localStorage（先读）+ KV（批量读写），图标 30 天，首字 7 天。
+ * 顺序：icon.bqb.cool → favicon.im → icon.horse（国内可达的排前面，去掉国内连不上的 Google s2）
+ * 判定：加载失败、尺寸 < 96px（含各家默认占位图）则换下一个来源；全部失败用首字。
+ * 缓存：localStorage（先读）+ KV（批量读写），解析结果统一缓存 180 天（半年）。
+ *      解析过就不会再逐张探测；站点换了图标时，用「按网址重新解析」手动刷新。
  */
 
 const STORAGE_PREFIX = 'nav:icon:v1:';
-const URL_TTL = 30 * 86400000;
-const TEXT_TTL = 7 * 86400000;
+const ICON_TTL = 180 * 86400000;
+const URL_TTL = ICON_TTL;
+const TEXT_TTL = ICON_TTL;
 const MIN_SIZE = 96;
 
 const SOURCES = [
-  (domain) => `https://favicon.im/${domain}?larger=true`,
-  (domain) => `https://www.google.com/s2/favicons?domain=${domain}&sz=256`,
-  (domain) => `https://icon.horse/icon/${domain}`,
   (domain) => `https://icon.bqb.cool/?url=${encodeURIComponent(domain)}`,
+  (domain) => `https://favicon.im/${domain}?larger=true`,
+  (domain) => `https://icon.horse/icon/${domain}`,
 ];
 
 const memory = new Map();

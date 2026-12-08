@@ -8,7 +8,8 @@ workers_dev = true
 directory = "./build"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/admin", "/admin/*"]
+# 壁纸也要过 Worker 做同源防盗链；文件本身有半年强缓存，正常访问几乎不会重复回源
+run_worker_first = ["/api/*", "/admin", "/admin/*", "/wallpapers/*"]
 
 [observability]
 enabled = true

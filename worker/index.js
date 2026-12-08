@@ -28,8 +28,39 @@ import { handleSiteMeta } from './siteMeta.js';
 
 const MAX_STATE_BYTES = 200 * 1024;
 const ICON_KEY = (uid) => `icons:${uid}`;
+const ICON_TTL = 180 * 86400000; // 与前端 localStorage 一致：图标解析结果缓存半年
 
 const TOO_FREQUENT = '操作过于频繁，请稍后再试';
+
+const LOCAL_HOSTS = /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/i;
+
+const hostOf = (value) => {
+  try {
+    return new URL(value).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * 本站请求校验：壁纸接口和壁纸文件只对自家页面开放，挡住外站热链与裸脚本刷图。
+ * 浏览器同源请求一定带 Sec-Fetch-Site: same-origin，Referer 主机名与当前请求一致。
+ * 本地开发（wrangler dev）直接放行。伪造请求头仍可绕过，额度保护由上面的 IP 闸门兜底。
+ */
+const isOwnSiteRequest = (request) => {
+  const host = new URL(request.url).hostname.toLowerCase();
+  if (LOCAL_HOSTS.test(host)) return true;
+
+  const origin = request.headers.get('origin');
+  const referer = request.headers.get('referer');
+  if (origin && hostOf(origin) !== host) return false;
+  if (referer && hostOf(referer) !== host) return false;
+
+  const site = (request.headers.get('sec-fetch-site') || '').toLowerCase();
+  if (site === 'cross-site' || site === 'none') return false; // none = 地址栏直接开图片，不算子资源
+  if (site === 'same-origin' || site === 'same-site') return true;
+  return Boolean(origin || referer); // 老浏览器不发 Sec-Fetch-Site：至少有匹配的同源来源
+};
 
 /**
  * 入口限流：都靠 isolate 内存计数，不写 KV。
@@ -246,7 +277,7 @@ async function handlePutIcons(request, env, uid) {
     const value = String(entry.v || '').slice(0, 500);
     if (!value) continue;
     if (map[domain] && map[domain].v === value && Number(map[domain].e) > stamp) continue;
-    map[domain] = { t: type, v: value, e: stamp + (type === 'text' ? 7 * 86400000 : 30 * 86400000) };
+    map[domain] = { t: type, v: value, e: stamp + ICON_TTL };
     changed += 1;
   }
 
@@ -352,6 +383,8 @@ const api = async (request, env) => {
 
   if (path === '/api/background') {
     if (method !== 'GET') return bad('方法不支持', 405);
+    // 只给自家页面用：别人拿这个接口当免费随机图服务、或热链我们的壁纸文件都不行
+    if (!isOwnSiteRequest(request)) return bad('仅限本站页面使用', 403, 'forbidden');
     // 壁纸兜底路径会向外部图站发请求，限制得比普通只读接口更严
     if (!backgroundLimit(ip).allowed) return bad(TOO_FREQUENT, 429, 'rate_limited');
     return handleBackground(env, request);
@@ -408,6 +441,14 @@ export default {
     try {
       if (url.pathname.startsWith('/api/')) {
         return await api(request, env);
+      }
+
+      // 壁纸本体：同源才放行，挡住外站 <img> 热链。配合 wrangler.toml 的 run_worker_first 才会进 Worker
+      if (url.pathname.startsWith('/wallpapers/')) {
+        if (!isOwnSiteRequest(request)) {
+          return json({ error: '仅限本站页面使用' }, { status: 403 });
+        }
+        return env.ASSETS.fetch(request);
       }
 
       if (url.pathname === '/admin' || url.pathname === '/admin/') {

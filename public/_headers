@@ -11,16 +11,16 @@
 /wallpapers/index.json
   Cache-Control: public, max-age=3600
 
-# 壁纸本体（webp/jpg/png/avif）文件名固定、内容不变，给 30 天强缓存；
+# 壁纸本体（webp/jpg/png/avif）文件名固定、内容不变，给半年强缓存；
 # 换壁纸是换文件名，不会出现「改了图看不到」的问题
 /wallpapers/*.webp
-  Cache-Control: public, max-age=2592000
+  Cache-Control: public, max-age=15552000
 /wallpapers/*.jpg
-  Cache-Control: public, max-age=2592000
+  Cache-Control: public, max-age=15552000
 /wallpapers/*.png
-  Cache-Control: public, max-age=2592000
+  Cache-Control: public, max-age=15552000
 /wallpapers/*.avif
-  Cache-Control: public, max-age=2592000
+  Cache-Control: public, max-age=15552000
 
 /manifest.json
   Cache-Control: public, max-age=86400
