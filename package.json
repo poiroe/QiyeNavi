@@ -13,7 +13,7 @@
     "lint": "eslint . --ext js,jsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
     "dev:worker": "node scripts/dev-worker.mjs",
-    "deploy": "npm run build && wrangler deploy",
+    "deploy": "wrangler d1 migrations apply NAV_DB --remote && wrangler deploy",
     "db:migrate:local": "wrangler d1 migrations apply NAV_DB --local",
     "db:migrate": "wrangler d1 migrations apply NAV_DB --remote"
   },
@@ -71,6 +71,16 @@
     "tailwindcss-animate": "^1.0.7",
     "vaul": "^0.9.1",
     "zod": "^3.23.8"
+  },
+  "cloudflare": {
+    "bindings": {
+      "ADMIN_PASSWORD": {
+        "description": "管理员登录密码，用于进入 `/admin` 生成邀请码。"
+      },
+      "PASSWORD_PEPPER": {
+        "description": "随机长字符串，用于密码哈希和会话签名。可用 `openssl rand -hex 32` 生成，设置后不要更换。"
+      }
+    }
   },
   "devDependencies": {
     "@meituan-nocode/vite-plugin-dev-logger": "^0.1.0",
